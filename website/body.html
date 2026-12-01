@@ -1,0 +1,97 @@
+<p class="muted small">Course project, reinforcement learning for optimal control (IFT 6162) &middot; system: VISIR-2 ship weather routing,
+<a href="https://doi.org/10.5194/gmd-17-4355-2024">Mannarini et al., Geosci. Model Dev. 17, 4355&ndash;4382 (2024)</a> &middot;
+<a href="https://github.com/rafalm0/VISIR-Project/tree/master/value_mpc">code, README and tests</a></p>
+<h1>Sailing with a forecast of unknown quality</h1>
+<p class="lead">A sailboat crosses the Aegean Sea and re-plans its route at every waypoint. It sees the weather of the
+moment and it holds a forecast, but nobody tells it how good that forecast is. A small network, trained on the
+outcomes of earlier voyages, sets how far the forecast is trusted from how well it has verified so far.</p>
+<div class="callout" id="headline">__HEADLINE__</div>
+
+<h2>1&ensp;The system and the control problem</h2>
+<div class="grid">
+<div class="card"><h3>System (from the paper)</h3>
+<p>VISIR-2 routes a vessel on a graph of the sea: here <b>2,874 nodes and 156,162 directed edges</b> over the Aegean.
+The time to sail an edge depends on wind, sea current and leeway, and changes every 30 minutes. The vessel is a
+First 36.7 sailboat: it cannot sail close to the wind, so about a quarter of the edge-times are closed.
+Route: <b>Monemvasia &#8644; Marmaris</b>, about 40 hours, one departure on each day of 2022 in both directions.</p>
+<p class="small muted">The edge sailing times are exported from VISIR-2 itself, so every controller here is
+scored with the paper's own vessel and weather model.</p></div>
+<div class="card"><h3>Control formulation</h3>
+<ul>
+<li><b>State:</b> node, elapsed time, the weather maps seen so far, the forecast held, and how that forecast has verified.</li>
+<li><b>Action:</b> the next edge, chosen at every node (30 to 70 decisions per voyage).</li>
+<li><b>Disturbance:</b> the weather keeps changing; edges open and close with the wind.</li>
+<li><b>Cost:</b> sailing time to the port. <b>Constraint:</b> closed edges cannot be sailed.</li>
+<li><b>Score:</b> time above the <span style="color:var(--oracle)">oracle</span>, VISIR's least-time route computed with the true future weather.</li>
+</ul></div>
+</div>
+
+<h2>2&ensp;Why short-sighted decisions fail</h2>
+<div class="grid wide">
+<div class="card"><div id="chart-year"></div></div>
+<div><p>Without any forecast, the fastest edge towards the port often leads to a place where the way on is slow or closed:
+the myopic rule loses <b><span data-n="year.myopic.above_oracle_pct|1"></span> %</b> against the oracle. A route planned once in port on
+the weather at departure loses <b><span data-n="year.replan_when_blocked.above_oracle_pct|1"></span> %</b>, because the weather it was planned for is gone
+after a few hours. Re-planning the whole remaining route at every node, with the weather assumed to stay as it is
+(<b>model predictive control with persistence</b>), halves that loss to <b><span data-n="year.mpc_persistence.above_oracle_pct|1"></span> %</b>.</p>
+<p class="small muted">All 730 voyages of 2022. Bars: 95 % intervals (departures resampled).</p></div>
+</div>
+
+<h2>3&ensp;The controllers, and what is learned</h2>
+<div class="grid">
+<div class="card"><h3>Two pictures of the weather ahead</h3>
+<p>At a node the ship rates each candidate edge <i>e</i> twice: with the weather frozen as it is now, and with the forecast.</p>
+<div class="eq">Q(e) = (1 &minus; w) &middot; Q<sub>persistence</sub>(e) + w &middot; Q<sub>forecast</sub>(e)</div>
+<p>It sails the edge with the smallest Q. The <b>trust w</b> is the only difference between the controllers:
+w = 0 is MPC with persistence, w = 1 follows the forecast, a fixed w in between is a compromise.</p>
+<p class="small muted"><b>The forecast</b> is real weather shown at the wrong time: an event forecast for h hours ahead arrives
+typically &sigma;&middot;h hours early or late, differently in different parts of the sea, with a new error pattern every 6 hours.
+&sigma; ranges from 0.25 (good) to 8 (useless). <b>The ship is not told &sigma;.</b></p></div>
+<div class="card"><h3>The learned part</h3>
+<p>The ship can check the forecast: at every node it compares the weather it sees with what the forecast it held
+earlier said about this moment, and with what persistence would have said. These checks are the <b>evidence</b>.</p>
+<p>A small network (10 inputs, two layers of 32 units) reads the evidence and <b>predicts what the rest of the voyage will cost with each
+level of trust</b>. It is trained on training-week voyages that were sailed to the end with every trust level, so it
+learns from what the closed loop really paid. At every node the controller uses the trust with the lowest prediction.</p>
+<p class="small muted">Baselines without learning: the operators' practice (plan the route in port on the forecast),
+MPC with persistence, MPC on the forecast, the best fixed trust, and a hand-made rule that sets the trust to the forecast's measured skill.</p></div>
+</div>
+
+<h2>4&ensp;Try it: change the forecast quality and watch the closed loop respond</h2>
+<div class="card">
+<div class="controls">
+<label>Voyage <select id="voyage"></select></label>
+<button id="previous" title="previous voyage">&#9664;</button><button id="next" title="next voyage">&#9654;</button>
+<button id="gain">Where learning helps most</button><button id="loss">Where it hurts most</button>
+</div>
+<div class="controls">
+<label>Forecast error &sigma; <input type="range" id="sigma" min="0" max="5" step="1" value="3"></label>
+<span>&sigma; = <span id="sigma-value"></span> &ensp;<span class="muted small" id="sigma-words"></span></span>
+</div>
+<div class="grid wide">
+<div><svg id="map" width="100%"></svg><div id="toggles" class="controls" style="margin-top:6px"></div></div>
+<div>
+<table id="readout"></table>
+<p class="small" id="verdict"></p>
+<div id="chart-trust"></div>
+<div id="chart-sigma-live"></div>
+</div>
+</div>
+<p class="small muted">The <span data-n="n_voyages|0"></span> voyages of the held-out test weeks; every route was sailed by the controller, none is drawn by hand.
+Upper chart: the trust the learned controller used along this voyage. Lower chart: the mean over all test voyages, with the selected &sigma; shaded.</p>
+</div>
+
+<h2>5&ensp;Results on held-out weeks</h2>
+<div class="grid">
+<div class="card"><h3>By forecast quality</h3><div id="chart-sigma"></div></div>
+<div class="card"><h3>Over all forecast qualities, the ship not knowing which</h3><div id="chart-all"></div></div>
+</div>
+<div class="card" style="margin-top:16px;overflow-x:auto"><table id="table-results"></table>
+<p class="small muted">Sailing time above the oracle, %; lower is better. <span data-n="n_voyages|0"></span> voyages of
+<span data-n="n_departures|0"></span> departure days that were not used for training or for any choice, each sailed with six forecast qualities.
+Bold: best per column among the controllers a real ship could run. Intervals: 95 %, departures resampled.</p></div>
+
+<h2>6&ensp;What learning adds, and where it does not</h2>
+__FINDINGS__
+
+<footer>Built <span id="built"></span> from the result files of the repository. Every number on this page is read from those files.</footer>
